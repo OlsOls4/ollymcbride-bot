@@ -13,6 +13,7 @@ import json
 import os
 import subprocess
 import sys
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
@@ -412,6 +413,13 @@ def test_invalid_mantic_credentials_write_setup_failure_status(monkeypatch: pyte
     monkeypatch.setenv(DONATED_OPENROUTER_KEY_ENABLED_ENV, "false")
     monkeypatch.setenv(MANTIC_TOKEN_ENV, _PRIVATE_TOKEN)
     monkeypatch.setattr(sys, "argv", ["main.py", "--mode", "mantic"])
+    # Freeze the tournament calendar relative to today: this test is about the setup-auth
+    # failure, not the season, and the real Series 2 end date (2026-12-16) made it a date bomb
+    # once its hard stop passed on 2026-12-30.
+    monkeypatch.setattr(
+        "metaculus_bot.cli.MANTIC_TOURNAMENT_END_DATE",
+        (datetime.now(UTC) + timedelta(days=30)).strftime("%Y-%m-%d"),
+    )
     RUN_STATUS.reset()
     requests_seen: list[requests.PreparedRequest] = []
 
