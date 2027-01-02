@@ -250,7 +250,7 @@ class TestBudgetMath:
         marker = format_time_budget_marker(question, budget)
 
         assert marker == (
-            "TIME_BUDGET: question=7006 budget_s=1140 close_time=2026-08-03T12:00:00+00:00 "
+            "TIME_BUDGET: question=7006 budget_s=1100 close_time=2026-08-03T12:00:00+00:00 "
             "close_limited=true fast_path=true"
         )
 
@@ -717,14 +717,14 @@ class TestStackingGateUnderACloseLimitedBudget:
             aggregation_strategy=strategy,
         )
 
-    def test_a_static_budget_with_two_minutes_left_still_stacks(self):
+    def test_a_static_budget_with_five_minutes_left_still_stacks(self):
         """Overrunning the static deadline costs nothing (the close is hours away), so
-        this case must keep its pre-feature behavior exactly."""
+        this case must keep its pre-feature behavior exactly (above the static publish floor)."""
         skipped = _skip_stacking_for_budget(
             self._bot(AggregationStrategy.CONDITIONAL_STACKING)._pipeline,
             make_real_binary_question(qid=7301),
             7301,
-            _budget(120, close_limited=False),
+            _budget(300, close_limited=False),
         )
 
         assert skipped is False
@@ -763,8 +763,8 @@ class TestStackingGateUnderACloseLimitedBudget:
         # Roomy: the stage's own soft deadline wins.
         assert _enrichment_timeout(CRUX_SOFT_DEADLINE, _budget(3000)) == pytest.approx(CRUX_SOFT_DEADLINE)
         # Tight: clamped to remaining minus the publish reserve.
-        assert _enrichment_timeout(CRUX_SOFT_DEADLINE, _budget(150)) == pytest.approx(
-            150 - WALL_CLOCK_STACKING_MIN_BUDGET, abs=1.0
+        assert _enrichment_timeout(CRUX_SOFT_DEADLINE, _budget(300)) == pytest.approx(
+            300 - WALL_CLOCK_STACKING_MIN_BUDGET, abs=1.0
         )
         # Exhausted: a positive floor, never 0 (wait_for(0) cancels before the first
         # step and would report a stage failure that never happened).
