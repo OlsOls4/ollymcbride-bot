@@ -413,3 +413,33 @@ The comment states the Timestral median and 10-90% range and the 70/30 weights.
 
 Not yet measured: the numeric (CDF) blend on resolved Metaculus questions, which the API does not expose
 to our tokens. Re-check once the bot's own series-tied MiniBench questions resolve.
+
+## 1 Jan 2027 council fixes (shipped 2 Jan 2027)
+
+Council verdict (1 Jan): Fall 2026 rank 1,081/1,384 with 134 of 188 questions forecast. The main loss was coverage: from mid-November GitHub fired only about 10% of the scheduled runs, and every FutureEval and MiniBench question is open for just 3 hours. Smaller losses: a few confident binary misses, zero-mass numeric tails, and a weak Flash-Lite floor answering too often.
+
+Shipped on main (one file per commit, all `[skip ci]`):
+
+- **Coverage: self-redispatching poller** (`.github/workflows/poller.yaml`, `scripts/poller.py`). Loops about 5.5 h and checks every 4 min whether an open FutureEval or MiniBench question has no bot forecast. It reads only whether a forecast exists, never its value. When one is missing and no run is already queued, it dispatches the matching forecast workflow. Then it re-dispatches itself with `GITHUB_TOKEN` (`actions: write`). Crons every 2 to 3 h resurrect the chain if it breaks; the forecast workflows keep their own crons.
+- **Keep-alive** (`.github/workflows/keepalive.yaml`). Re-enables active or inactivity-disabled workflows via the API on the 1st and 15th of each month (the 60-day public-repo rule). Workflows disabled by hand are left alone.
+- **Comment guarantee** (`publish_hardening.py`). When the prediction POST ends in a timeout or a transport error with no HTTP status (so it may have landed), the report's comment is still posted (`COMMENT_GUARANTEE` log lines). `PUBLISH_POST_TIMEOUT` went 20 → 45 s, with `PUBLISH_RESERVE_SECONDS` 60 → 100, `WALL_CLOCK_STACKING_MIN_BUDGET` 90 → 200 and `PER_QUESTION_WALL_CLOCK_DEADLINE` 3510 → 3400 to match.
+- **Comment catch-up** (`comment_catchup.py`). An open Metaculus question that has a bot forecast but no bot comment is re-forecast so it publishes with its own comment. It fails closed on any API error, is capped at 2 per run, and can be turned off with `COMMENT_CATCHUP_ENABLED=false`. The author id comes from `METACULUS_BOT_USER_ID` (default 275109).
+- **Preflight** retry cap went 2 → 10 s (`api_preflight.py`). `TIME_BUDGET_MIN_VIABLE_S` went 300 → 150 s.
+- **Season rollover by date** (`constants.py`). FutureEval switches to `spring-futureeval-2027` (project 33232, forecasting end 2027-05-01, opens 25 Jan) from 2027-01-06 00:00 UTC. Market Pulse switches to `market-pulse-27q1` (33235, 3 Jan 12:00 UTC to 31 Mar) from 2027-01-03 00:00 UTC. Market Pulse mode stays idle and green once a quarter is over and no newer one is configured. Both are API-verified on 2 Jan.
+- **Coverage in the run status JSON**: `coverage` {open_questions, already_forecast, to_forecast, comment_catchup, cap_forfeit}, plus a `COVERAGE:` log line.
+- **Numeric uniform tail mixture** (`numeric/uniform_tail_mix.py`, `NUMERIC_UNIFORM_MIX_WEIGHT`, default 0.02, Metaculus numeric and discrete only). Closed bounds stay exact, so count questions keep their mass at zero.
+- **Chain cleanup** (`constants.py`, `free_mode.py`):
+  - The retired Cloudflare nemotron-3-120b (HTTP 410 since 20 Nov) is removed and denied; slot 2 now falls back to Cloudflare glm-4.7-flash.
+  - One 6 s retry on a Gemini 5xx.
+  - Groq is skipped when the prompt plus max_tokens exceeds its 8k TPM cap.
+  - Flash-Lite stays the last resort in every slot.
+- **Tests**: the Mantic e2e date bomb is frozen. New tests cover the comment guarantee, comment catch-up, the poller, season rollover, the tail mixture and the chain retries.
+
+Validation on resolved questions only (`work/council_quality/replay_floors.py` in the Hark project). The score proxy is the change in the bot's own log score at the outcome; with everyone else's forecasts fixed, this equals the change in its peer score. Weights were chosen leave-one-round-out, with a paired bootstrap:
+
+- Numeric/discrete uniform mixture, n=201 published forecasts: 2% gives +0.61/question (95% CI −0.00 to +1.42, worst single question −1.0); 3% gives +0.78 (−0.02 to +1.85). Leave-one-round-out picked the largest weight tried. We shipped the conservative 2%. This is borderline: it is insurance against zero-mass misses, not a proven gain.
+- MC uniform floor, n=46: +1.1/question at 5% (CI −0.7 to +3.2), not significant, so it was **not shipped**.
+- Binary clamp to [c, 1−c], n=119: no gain at 1–2%, slightly worse at 3–5%, so it was **not shipped**.
+- Skipping the market anchor when market and ensemble differ by more than 25 points: on the 60 resolved ForecastBench anchor questions this made Brier **worse** (+0.068 [+0.012, +0.128] with the no-research model, +0.045 [+0.007, +0.094] with the market in the prompt). **Rejected.**
+
+Still to do (follow-up task): dedupe same-model members before aggregation; the ≥95% resolution-check prompt rule (needs a resolved-question backtest before it goes live); the agent loop on branch `agent-loop` behind `AGENT_LOOP_ENABLED`; a coverage check on the 11 Jan warm-up MiniBench once it closes.
