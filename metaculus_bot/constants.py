@@ -20,14 +20,52 @@ from metaculus_bot.time_utils import _as_utc
 # TOURNAMENT IDs - UPDATE THESE EACH QUARTER/SEASON
 # =============================================================================
 # The end date is the project's forecasting_end_date. Receipt: docs/constants.md "TOURNAMENT_ID".
-TOURNAMENT_ID: str = "fall-futureeval-2026"  # Fall 2026 FutureEval Bot Tournament (project ID: 33121)
-TOURNAMENT_END_DATE: str = "2027-01-06"  # forecasting_end_date on project 33121 (API-verified 2026-09-06)
+# Seasons roll over by date (2 Jan 2027, council F4), so a fresh process always points at the live season
+# without a code push on the night. Every run is a new process, so import-time selection is enough.
+FALL_2026_TOURNAMENT_ID: str = "fall-futureeval-2026"  # Fall 2026 FutureEval Bot Tournament (project ID: 33121)
+FALL_2026_TOURNAMENT_END_DATE: str = "2027-01-06"  # forecasting_end_date 2027-01-06 00:00 UTC (API-verified 2027-01-02)
+SPRING_2027_TOURNAMENT_ID: str = "spring-futureeval-2027"  # Spring 2027 FutureEval Bot Tournament (project ID: 33232)
+SPRING_2027_TOURNAMENT_END_DATE: str = "2027-05-01"  # forecasting_end_date 2027-05-01 05:59 UTC; opens 2027-01-25
+# Fall's last questions close at 2027-01-06 00:00 UTC; from then on the bot tournament is Spring.
+SPRING_2027_ROLLOVER_AT: datetime = datetime(2027, 1, 6, 0, 0, tzinfo=UTC)
 TOURNAMENT_HARD_STOP_WEEKS: int = 2  # ~2 weeks of wiggle room past close before erroring
 
-# Market Pulse Challenge 26Q4 (spot-scored numeric groups; bots must keep updating). See docs/market-pulse.md.
-MARKET_PULSE_TOURNAMENT_ID: int = 33131
-MARKET_PULSE_TOURNAMENT_SLUG: str = "market-pulse-26q4"
-MARKET_PULSE_END_DATE: str = "2026-12-31"  # runs 7 Oct - 31 Dec 2026; 21 Dec is the last day for prize participation
+# Market Pulse Challenge (spot-scored numeric groups; bots must keep updating). See docs/market-pulse.md.
+MARKET_PULSE_26Q4 = (33131, "market-pulse-26q4", "2026-12-31")  # runs 7 Oct - 31 Dec 2026
+MARKET_PULSE_27Q1 = (
+    33235,
+    "market-pulse-27q1",
+    "2027-03-31",
+)  # 3 Jan 12:00 UTC - 31 Mar 12:00 UTC (API-verified 2027-01-02)
+# 26Q4 has had no open questions since late December, so 27Q1 takes over before it opens.
+MARKET_PULSE_27Q1_ROLLOVER_AT: datetime = datetime(2027, 1, 3, 0, 0, tzinfo=UTC)
+
+
+def select_futureeval_season(now: datetime | None = None) -> tuple[str, str]:
+    """The (slug, end date) of the FutureEval bot tournament that is live at ``now`` (default: now, UTC)."""
+    moment = _as_utc(now or datetime.now(UTC))
+    if moment >= SPRING_2027_ROLLOVER_AT:
+        return SPRING_2027_TOURNAMENT_ID, SPRING_2027_TOURNAMENT_END_DATE
+    return FALL_2026_TOURNAMENT_ID, FALL_2026_TOURNAMENT_END_DATE
+
+
+def select_market_pulse_season(now: datetime | None = None) -> tuple[int, str, str]:
+    """The (project id, slug, end date) of the Market Pulse quarter that is current at ``now``."""
+    moment = _as_utc(now or datetime.now(UTC))
+    if moment >= MARKET_PULSE_27Q1_ROLLOVER_AT:
+        return MARKET_PULSE_27Q1
+    return MARKET_PULSE_26Q4
+
+
+def market_pulse_season_over(now: datetime | None = None) -> bool:
+    """True once the current Market Pulse quarter is past its end date (no newer quarter configured)."""
+    _, _, end_date_str = select_market_pulse_season(now)
+    end = _as_utc(datetime.strptime(end_date_str, "%Y-%m-%d"))  # noqa: DTZ007  # stamped UTC by _as_utc
+    return _as_utc(now or datetime.now(UTC)) >= end + timedelta(days=1)
+
+
+TOURNAMENT_ID, TOURNAMENT_END_DATE = select_futureeval_season()
+MARKET_PULSE_TOURNAMENT_ID, MARKET_PULSE_TOURNAMENT_SLUG, MARKET_PULSE_END_DATE = select_market_pulse_season()
 
 # The undated `metaculus-cup` slug now answers HTTP 400. Receipt: docs/constants.md "METACULUS_CUP_ID".
 METACULUS_CUP_ID: str = "metaculus-cup-fall-2026"
@@ -919,7 +957,6 @@ FREE_MODE_CLOUDFLARE_FREE_TIER_MODELS: frozenset[str] = frozenset(
     {
         "@cf/openai/gpt-oss-120b",
         "@cf/zai-org/glm-4.7-flash",
-        "@cf/nvidia/nemotron-3-120b-a12b",
         "@cf/google/gemma-4-26b-a4b-it",
     }
 )
@@ -944,6 +981,7 @@ def free_openai_compat_endpoint(provider: str) -> tuple[str | None, str | None]:
 FREE_MODE_DENIED_MODELS: dict[str, str] = {
     "openrouter/thinkingmachines/inkling:free": "403 'only available on agentic harnesses' on every call (2026-10-12/13)",
     "openrouter/thinkingmachines/inkling-small:free": "same agentic-harness-only restriction as inkling:free",
+    "cloudflare/@cf/nvidia/nemotron-3-120b-a12b": "410 'deprecated on 2026-11-20' on every call (50x in Nov-Dec 2026 logs)",
 }
 
 # One chain per ensemble slot, strongest first. Each slot LEADS with a different model so a
@@ -976,6 +1014,9 @@ FREE_MODE_DENIED_MODELS: dict[str, str] = {
 # not an allow-listed provider) and can return once a health run shows them OK. Slots 1 and 2 no
 # longer share a tail, so one Cloudflare gpt-oss-120b outage cannot turn both into the same model.
 # Slot 4 is led by the capped OpenAI link when it is opted in (free_mode.FREE_MODE_OPENAI_SLOT).
+# 2027-01-02 revision (council F6): Cloudflare nemotron-3-120b retired by Cloudflare on 2026-11-20
+# (HTTP 410) and removed from slot 2, which now falls back to Cloudflare glm-4.7-flash before the
+# Flash-Lite floor. Flash-Lite stays the last resort of every slot.
 FREE_MODE_FORECASTER_CHAINS: tuple[tuple[str, ...], ...] = (
     (
         "cloudflare/@cf/openai/gpt-oss-120b",
@@ -986,8 +1027,8 @@ FREE_MODE_FORECASTER_CHAINS: tuple[tuple[str, ...], ...] = (
     ),
     (
         "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
-        "cloudflare/@cf/nvidia/nemotron-3-120b-a12b",
         "zai/glm-4.5-flash",
+        "cloudflare/@cf/zai-org/glm-4.7-flash",
         "gemini/gemini-3.5-flash-lite",
         "gemini/gemini-3.1-flash-lite",
     ),
@@ -1095,6 +1136,13 @@ FREE_MODE_NIM_MAX_TOKENS: int = 16_384
 # stay under 8K: 4,096 made every forecast call 413/429. gpt-oss reasons inside max_tokens, so
 # it is asked for low reasoning effort to leave room for the answer.
 FREE_MODE_GROQ_MAX_TOKENS: int = 2_500
+# Groq's free tier caps a request at 8,000 tokens per minute INCLUDING the max_tokens reservation, so
+# a prompt above ~5K tokens can never be served (all 16 Groq forecaster failures in Nov-Dec 2026 were
+# "Request too large"). Skip the link instead of spending a call on a guaranteed 413/429 (council F7).
+FREE_MODE_GROQ_TPM_LIMIT: int = 8_000
+# One short retry on a Gemini 5xx (gemini-3.8-flash answered 503 80 times in Nov-Dec, council F6).
+FREE_MODE_SERVER_ERROR_RETRY_PROVIDERS: frozenset[str] = frozenset({"gemini"})
+FREE_MODE_SERVER_ERROR_RETRY_S: float = 6.0
 FREE_MODE_GROQ_EXTRA_PARAMS: dict[str, str] = {"reasoning_effort": "low"}
 # Groq links that take FREE_MODE_GROQ_EXTRA_PARAMS (reasoning models only).
 FREE_MODE_GROQ_REASONING_MODELS: frozenset[str] = frozenset({"groq/openai/gpt-oss-120b", "groq/openai/gpt-oss-20b"})
