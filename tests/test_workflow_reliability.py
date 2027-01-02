@@ -80,7 +80,11 @@ _MAX_NON_BOT_JOB_CAP_MINUTES = 60
 _MIN_JOB_CAP_MINUTES = 5
 # ollymcbride-bot fork: the FREE_MODE backtest is paced by free-tier rate limits and legitimately
 # runs for hours; it holds no OpenRouter or paid key and is dispatch-only (TestFreeBacktestWorkflow).
-_LONG_RUNNING_NON_BOT: dict[str, int] = {".github/workflows/backtest_free.yaml": 340}
+_LONG_RUNNING_NON_BOT: dict[str, int] = {
+    ".github/workflows/backtest_free.yaml": 340,
+    # The question poller loops for ~5.5 h by design (council F1, 2 Jan 2027); capped under GitHub's 360.
+    ".github/workflows/poller.yaml": 350,
+}
 # ollymcbride-bot fork: the six-hourly Market Pulse update workflow (TestScheduledBotCadence).
 _MARKET_PULSE_WORKFLOW = ".github/workflows/run_bot_on_market_pulse.yaml"
 
@@ -122,6 +126,8 @@ class TestEveryJobIsCapped:
             ".github/workflows/fetch_diagnostic.yaml",
             ".github/workflows/forecast_notification_test.yaml",
             ".github/workflows/free_keys_health.yaml",
+            ".github/workflows/keepalive.yaml",
+            ".github/workflows/poller.yaml",
             ".github/workflows/run_bot_on_market_pulse.yaml",
             ".github/workflows/run_bot_on_metaculus_cup.yaml",
             ".github/workflows/run_bot_on_minibench.yaml",
@@ -267,6 +273,8 @@ class TestNonBotWorkflowCapsStayInBand:
             ".github/workflows/fetch_diagnostic.yaml",
             ".github/workflows/forecast_notification_test.yaml",
             ".github/workflows/free_keys_health.yaml",
+            ".github/workflows/keepalive.yaml",
+            ".github/workflows/poller.yaml",
         ]
 
 
@@ -493,3 +501,22 @@ class TestFreeBacktestWorkflow:
         assert len(steps) == 1
         assert steps[0]["env"]["FREE_MODE"] == "true"
         assert "main.py" not in (_REPO_ROOT / self.rel_path).read_text()
+
+
+class TestPollerWorkflow:
+    """The self-redispatching poller (council F1): loop fits its cap and it can dispatch workflows."""
+
+    rel_path = ".github/workflows/poller.yaml"
+
+    def test_loop_fits_inside_the_job_cap(self) -> None:
+        job = _workflow(self.rel_path)["jobs"]["poll"]
+        poll_step = next(step for step in job["steps"] if step.get("name") == "Poll and dispatch")
+        loop_minutes = int(poll_step["env"]["POLLER_LOOP_SECONDS"]) / 60
+        assert loop_minutes + 10 <= poll_step["timeout-minutes"] <= job["timeout-minutes"] <= 355
+
+    def test_it_can_dispatch_workflows_and_holds_no_model_key(self) -> None:
+        job = _workflow(self.rel_path)["jobs"]["poll"]
+        assert job["permissions"]["actions"] == "write"
+        text = (_REPO_ROOT / self.rel_path).read_text()
+        for secret in ("OPENROUTER", "GEMINI", "OPENAI", "ANTHROPIC", "NVIDIA", "GROQ"):
+            assert secret not in text
