@@ -274,7 +274,10 @@ class TestCliWiring:
         assert [q.id_of_question for q in bot.forecast_questions.call_args.args[0]] == [60002, 60001, 60011, 60003]
 
     def test_tournament_dates_check_is_advisory(self) -> None:
-        with patch.object(cli, "check_tournament_dates", return_value=True) as check:
+        with (
+            patch.object(cli, "market_pulse_season_over", return_value=False),
+            patch.object(cli, "check_tournament_dates", return_value=True) as check,
+        ):
             assert cli._check_tournament_dates("market_pulse") is False
         assert check.call_args.kwargs["tournament_id"] == MARKET_PULSE_TOURNAMENT_SLUG
 
