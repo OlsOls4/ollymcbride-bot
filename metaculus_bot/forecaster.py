@@ -36,6 +36,7 @@ from metaculus_bot.comment.formatting import (
     format_main_research_section,
     format_research_summary_with_models,
 )
+from metaculus_bot.comment_catchup import select_uncommented_for_catchup
 from metaculus_bot.config import load_environment
 from metaculus_bot.constants import (
     CONDITIONAL_STACKING_BINARY_PROB_RANGE_THRESHOLD,
@@ -371,11 +372,16 @@ class TemplateForecaster(CompactLoggingForecastBot):
             questions = supported_questions
 
         # Apply skip filter first (mirrors base class behavior) so we cap unforecasted items
+        comment_catchup: list[MetaculusQuestion] = []
         if self.skip_previously_forecasted_questions:
             questions = _drop_questions_with_unreadable_forecast_history(questions)
             unforecasted_questions = [q for q in questions if not q.already_forecasted]
             if len(questions) != len(unforecasted_questions):
                 logger.info(f"Skipping {len(questions) - len(unforecasted_questions)} previously forecasted questions")
+            # A forecast with no comment breaks the tournament rule; re-run those so they publish with one.
+            if self.publish_reports_to_metaculus:
+                comment_catchup = select_uncommented_for_catchup([q for q in questions if q.already_forecasted])
+                unforecasted_questions.extend(comment_catchup)
             questions = unforecasted_questions
 
         # Stable, so questions sharing a close time keep fetch order; a missing close_time sorts LAST (no urgency).
@@ -411,7 +417,17 @@ class TemplateForecaster(CompactLoggingForecastBot):
         reset_publish_attempt_failures()
         reset_publish_skipped_closed()
 
-        results = await super().forecast_questions(questions, return_exceptions)
+        if comment_catchup:
+            # The framework re-applies the already_forecasted skip, which would drop the comment
+            # catch-up questions re-admitted above; our own filter already ran, so switch its copy off.
+            skip_flag = self.skip_previously_forecasted_questions
+            self.skip_previously_forecasted_questions = False
+            try:
+                results = await super().forecast_questions(questions, return_exceptions)
+            finally:
+                self.skip_previously_forecasted_questions = skip_flag
+        else:
+            results = await super().forecast_questions(questions, return_exceptions)
 
         log_pchip_summary()
 
