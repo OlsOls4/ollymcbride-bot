@@ -790,3 +790,50 @@ def test_gemma_has_its_own_pacing_and_quota_bucket() -> None:
     from metaculus_bot.constants import FREE_MODE_MIN_INTERVAL_S
 
     assert FREE_MODE_MIN_INTERVAL_S["gemma"] > 0
+
+
+# --- council fixes, 2 Jan 2027: one Gemini 5xx retry, Groq size skip ---
+
+
+def _server_error() -> litellm.exceptions.ServiceUnavailableError:
+    return litellm.exceptions.ServiceUnavailableError(message="503 UNAVAILABLE", llm_provider="gemini", model="m")
+
+
+async def test_gemini_server_error_is_retried_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(free_mode, "FREE_MODE_SERVER_ERROR_RETRY_S", 0.0)
+    chain, calls = _stub_chain(
+        monkeypatch,
+        {"gemini/gemini-3.8-flash": [_server_error(), "PROBABILITY: 40%"], "gemini/gemini-3.5-flash-lite": ["floor"]},
+    )
+    assert await chain.invoke("q") == "PROBABILITY: 40%"
+    assert calls == ["gemini/gemini-3.8-flash", "gemini/gemini-3.8-flash"]
+
+
+async def test_gemini_server_error_retry_is_bounded_to_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(free_mode, "FREE_MODE_SERVER_ERROR_RETRY_S", 0.0)
+    chain, calls = _stub_chain(
+        monkeypatch,
+        {"gemini/gemini-3.8-flash": [_server_error(), _server_error()], "gemini/gemini-3.5-flash-lite": ["floor"]},
+    )
+    assert (await chain.invoke("q")).endswith("floor")
+    assert calls.count("gemini/gemini-3.8-flash") == 2
+
+
+async def test_groq_is_skipped_for_a_prompt_over_its_token_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GROQ_API_KEY", "k")
+    chain, calls = _stub_chain(
+        monkeypatch,
+        {"groq/openai/gpt-oss-120b": ["never"], "gemini/gemini-3.5-flash-lite": ["floor"]},
+    )
+    assert (await chain.invoke("x" * 30_000)).endswith("floor")
+    assert calls == ["gemini/gemini-3.5-flash-lite"]
+
+
+async def test_groq_serves_a_short_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GROQ_API_KEY", "k")
+    chain, calls = _stub_chain(
+        monkeypatch,
+        {"groq/openai/gpt-oss-120b": ["PROBABILITY: 30%"], "gemini/gemini-3.5-flash-lite": ["floor"]},
+    )
+    assert await chain.invoke("short question") == "PROBABILITY: 30%"
+    assert calls == ["groq/openai/gpt-oss-120b"]
