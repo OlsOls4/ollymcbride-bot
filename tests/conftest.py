@@ -452,6 +452,16 @@ def _enable_per_type_stacking(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _disable_uniform_tail_mix(monkeypatch):
+    """Keep the published numeric aggregate byte-identical to the combiner in the suite at large.
+
+    The production default mixes 2% uniform into the published CDF (numeric/uniform_tail_mix.py);
+    the many aggregation tests pin exact medians of the combiner. Its own tests set the weight.
+    """
+    monkeypatch.setenv("NUMERIC_UNIFORM_MIX_WEIGHT", "0")
+
+
+@pytest.fixture(autouse=True)
 def _clear_gemini_client_cache():
     """Clear the module-global genai.Client lru_cache between tests.
 
