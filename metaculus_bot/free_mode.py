@@ -54,6 +54,7 @@ from metaculus_bot.constants import (
     FREE_MODE_GROQ_FREE_TIER_MODELS,
     FREE_MODE_GROQ_MAX_TOKENS,
     FREE_MODE_GROQ_REASONING_MODELS,
+    FREE_MODE_GROQ_TPM_LIMIT,
     FREE_MODE_MIN_INTERVAL_S,
     FREE_MODE_MIN_LINK_S,
     FREE_MODE_MISTRAL_FREE_TIER_MODELS,
@@ -62,6 +63,8 @@ from metaculus_bot.constants import (
     FREE_MODE_NIM_SLOW_MODELS,
     FREE_MODE_RATE_LIMIT_BACKOFF_S,
     FREE_MODE_RATE_LIMIT_RETRY_PROVIDERS,
+    FREE_MODE_SERVER_ERROR_RETRY_PROVIDERS,
+    FREE_MODE_SERVER_ERROR_RETRY_S,
     FREE_MODE_STREAM_IDLE_TIMEOUT_S,
     FREE_MODE_UTILITY_CHAIN,
     FREE_MODE_UTILITY_LINK_TIMEOUT_S,
@@ -237,6 +240,16 @@ def _classify_and_mark(model: str, exc: Exception) -> str:
     return type(exc).__name__
 
 
+def _estimated_prompt_tokens(prompt: Any, system_prompt: str | None) -> int:
+    """Rough token count (4 characters per token) of the prompt plus system prompt."""
+    return (len(str(prompt)) + len(system_prompt or "")) // 4
+
+
+def _groq_request_too_large(prompt: Any, system_prompt: str | None) -> bool:
+    """True when prompt + the max_tokens reservation would exceed Groq's free per-minute token cap."""
+    return _estimated_prompt_tokens(prompt, system_prompt) + FREE_MODE_GROQ_MAX_TOKENS > FREE_MODE_GROQ_TPM_LIMIT
+
+
 class _StreamedLink(GeneralLlm):
     """A ``GeneralLlm`` whose completion is STREAMED and re-assembled into one string.
 
@@ -332,7 +345,7 @@ class FreeModelChainLlm(GeneralLlm):
     def _allowance(self, deadline: float | None, reserve: float) -> float | None:
         return None if deadline is None else deadline - time.monotonic() - reserve
 
-    async def _try_link(
+    async def _try_link(  # noqa: C901, PLR0912  # one retry ladder: 429 backoff, one 5xx retry, Groq size skip
         self, *, idx: int, link: GeneralLlm, prompt: Any, system_prompt: str | None, deadline: float | None
     ) -> tuple[str | None, str]:
         """One link, with same-link 429 retries. Returns (text, "") or (None, failure reason)."""
@@ -342,6 +355,9 @@ class FreeModelChainLlm(GeneralLlm):
         retryable = _provider(link.model) in FREE_MODE_RATE_LIMIT_RETRY_PROVIDERS
         retries_left = len(FREE_MODE_RATE_LIMIT_BACKOFF_S) if retryable else 0
         attempt = 0
+        server_retry_left = 1 if _provider(link.model) in FREE_MODE_SERVER_ERROR_RETRY_PROVIDERS else 0
+        if _provider(link.model) == _GROQ and _groq_request_too_large(prompt, system_prompt):
+            return None, "skipped(groq_request_too_large)"
         while True:
             allowance = self._allowance(deadline, reserve)
             if allowance is not None and allowance < FREE_MODE_MIN_LINK_S:
@@ -373,6 +389,18 @@ class FreeModelChainLlm(GeneralLlm):
                             backoff,
                         )
                         await asyncio.sleep(backoff)
+                        continue
+                if reason == "server_error" and server_retry_left:
+                    server_retry_left -= 1
+                    left = self._allowance(deadline, reserve)
+                    if left is None or left - FREE_MODE_SERVER_ERROR_RETRY_S >= FREE_MODE_MIN_LINK_S:
+                        logger.warning(
+                            "FREE_MODE_RETRY: role=%s model=%s server error; one retry in %.0fs",
+                            self.role,
+                            link.model,
+                            FREE_MODE_SERVER_ERROR_RETRY_S,
+                        )
+                        await asyncio.sleep(FREE_MODE_SERVER_ERROR_RETRY_S)
                         continue
                 logger.warning(
                     "FREE_MODE_FALLBACK: role=%s link=%d/%d model=%s failed (%s: %s); trying next link",
