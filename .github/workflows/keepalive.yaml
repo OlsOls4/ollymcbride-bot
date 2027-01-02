@@ -1,0 +1,32 @@
+name: Keep scheduled workflows alive
+
+# Council F2 (2 Jan 2027): GitHub disables scheduled workflows in a public repo after 60 days
+# with no repository activity. This job re-enables every workflow through the API once a
+# month (well inside 60 days), which keeps their schedules alive without a commit. Workflows
+# disabled by hand (state disabled_manually) are left alone. The
+# poller chain (poller.yaml) runs on workflow_dispatch and does not depend on this.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "11 6 1 * *"   # 06:11 UTC on the 1st of each month
+    - cron: "11 6 15 * *"  # and the 15th, as a backup if one fire is dropped
+
+permissions:
+  actions: write
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Re-enable every workflow
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ids=$(gh api "repos/$REPO/actions/workflows?per_page=100" --jq '.workflows[] | select(.path | startswith(".github/workflows/")) | select(.state == "active" or .state == "disabled_inactivity") | .id')
+          for id in $ids; do
+            gh api -X PUT "repos/$REPO/actions/workflows/$id/enable" >/dev/null && echo "enabled $id" || echo "could not enable $id"
+          done
