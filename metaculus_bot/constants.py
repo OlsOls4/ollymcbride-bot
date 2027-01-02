@@ -653,27 +653,27 @@ MIN_FORECASTERS_TO_PUBLISH: int = 1
 METACULUS_CLOSE_WINDOW_SECONDS: int = 3600
 
 # The remainder is exactly the stacking budget. Receipt: docs/constants.md "PER_QUESTION_WALL_CLOCK_DEADLINE".
-PER_QUESTION_WALL_CLOCK_DEADLINE: int = 3510
+PER_QUESTION_WALL_CLOCK_DEADLINE: int = 3400
 
 # Clears both publish POSTs plus headroom. Receipt: docs/constants.md "WALL_CLOCK_STACKING_MIN_BUDGET".
-WALL_CLOCK_STACKING_MIN_BUDGET: int = 90
+WALL_CLOCK_STACKING_MIN_BUDGET: int = 200
 
 # --- Close-aware per-question time budget (metaculus_bot/time_budget.py) ---
 
 # Held back so the PREDICTION POST can still land. Receipt: docs/constants.md "PUBLISH_RESERVE_SECONDS".
-PUBLISH_RESERVE_SECONDS: int = 60
+PUBLISH_RESERVE_SECONDS: int = 100
 
 # Exactly the full pipeline's configured worst case. Receipt: docs/constants.md "TIME_BUDGET_FAST_PATH_THRESHOLD".
 TIME_BUDGET_FAST_PATH_THRESHOLD: int = 1815
 
 # Below ~5 minutes nothing lands, so intake forfeits. Receipt: docs/constants.md "TIME_BUDGET_MIN_VIABLE_S".
-TIME_BUDGET_MIN_VIABLE_S: int = 300
+TIME_BUDGET_MIN_VIABLE_S: int = 150
 
 # ONE fixed window; a rolling share compounds to ~75%. Receipt: docs/constants.md "RESEARCH_PHASE_BUDGET_SHARE".
 RESEARCH_PHASE_BUDGET_SHARE: float = 0.5
 
 # Stock forecasting-tools POSTs with no timeout. Receipt: docs/constants.md "PUBLISH_POST_TIMEOUT".
-PUBLISH_POST_TIMEOUT: int = 20
+PUBLISH_POST_TIMEOUT: int = 45
 PUBLISH_POST_RETRIES: int = 1
 
 # Sized for a CDN/WAF overload that clears in 10-60 s. Receipt: docs/constants.md "FETCH_GET_TIMEOUT".
