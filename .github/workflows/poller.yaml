@@ -1,0 +1,52 @@
+name: Question poller (dispatches forecast runs)
+
+# Council F1 (2 Jan 2027): GitHub drops most scheduled runs under load, and FutureEval and
+# MiniBench questions are open for only 3 hours, so cron alone missed about half of them from
+# mid-November 2026. This job loops for ~5.5 h, checks every ~4 min whether any open question
+# lacks a bot forecast (existence only), dispatches the matching forecast workflow when one does,
+# then re-dispatches itself with GITHUB_TOKEN (workflow_dispatch is exempt from the rule that
+# GITHUB_TOKEN events do not start workflows). The crons below only resurrect the chain if it
+# ever breaks; the forecast workflows keep their own crons too.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 */2 * * *"
+    - cron: "52 */3 * * *"
+
+# One poller at a time. A cron run that fires while the chain is alive waits as pending and is
+# replaced by the chain's own re-dispatch, so at most one runs and one waits.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  poll:
+    permissions:
+      actions: write   # dispatch the forecast workflows and this workflow
+      contents: read
+    runs-on: ubuntu-latest
+    # 5.5 h loop + setup, under the 6 h GitHub-hosted job limit.
+    timeout-minutes: 350
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+        timeout-minutes: 5
+      - uses: astral-sh/setup-uv@v7
+        timeout-minutes: 5
+        with:
+          enable-cache: true
+          python-version: "3.12"
+      - name: Install dependencies
+        timeout-minutes: 10
+        run: uv sync --no-dev --frozen
+      - name: Poll and dispatch
+        timeout-minutes: 340
+        env:
+          METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          POLLER_LOOP_SECONDS: "19800"
+          POLLER_INTERVAL_SECONDS: "240"
+        run: uv run --frozen --no-dev python scripts/poller.py
