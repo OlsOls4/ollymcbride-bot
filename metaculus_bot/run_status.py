@@ -56,6 +56,12 @@ class RunStatusPayload(TypedDict):
     causes: list[RunCause]
     models: ModelCounts
     publishing: dict[PublishKind, PublishCounts]
+    coverage: dict[str, int]
+
+
+# Coverage counts per run (council F11): a missed question leaves no error, so the status says
+# how many open questions the run saw and what it did with them. Existence counts only.
+COVERAGE_KEYS: tuple[str, ...] = ("open_questions", "already_forecast", "to_forecast", "comment_catchup", "cap_forfeit")
 
 
 COUNT_UNITS: frozenset[str] = frozenset(
@@ -200,6 +206,14 @@ class RunStatus:
             self._publish_failed: Counter[PublishKind] = Counter()
             self._outcome: RunOutcome = "unknown"
             self._stage: Literal["setup", "runtime"] = stage
+            self._coverage: dict[str, int] = dict.fromkeys(COVERAGE_KEYS, 0)
+
+    def record_coverage(self, **counts: int) -> None:
+        """Set this run's coverage counts (see ``COVERAGE_KEYS``); unknown keys are ignored."""
+        with self._lock:
+            for key, value in counts.items():
+                if key in self._coverage:
+                    self._coverage[key] = max(0, int(value))
 
     def set_outcome(self, outcome: RunOutcome) -> None:
         with self._lock:
@@ -539,6 +553,7 @@ class RunStatus:
                     "drop_causes": dict(sorted(self._drop_causes.items())),
                 },
                 "publishing": publishing,
+                "coverage": dict(self._coverage),
             }
 
     def write(self, destination: Path) -> None:
