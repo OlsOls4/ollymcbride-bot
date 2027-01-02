@@ -74,6 +74,13 @@ def test_run_status_serializes_counts_by_unit_without_error_text(tmp_path) -> No
             "forecasts": {"attempted": 1, "succeeded": 1, "failed": 0},
             "comments": {"attempted": 1, "succeeded": 0, "failed": 1},
         },
+        "coverage": {
+            "open_questions": 0,
+            "already_forecast": 0,
+            "to_forecast": 0,
+            "comment_catchup": 0,
+            "cap_forfeit": 0,
+        },
     }
     assert "error message" not in destination.read_text()
 
