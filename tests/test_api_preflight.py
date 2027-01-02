@@ -177,7 +177,7 @@ class TestReadTimeoutRetry:
             verify_api_identity(MANTIC_API_BASE_URL)
 
         assert captured["send_count"] == 2
-        assert [kwargs["timeout"] for kwargs in captured["kwargs_by_send"]] == [20.0, 2.0]
+        assert [kwargs["timeout"] for kwargs in captured["kwargs_by_send"]] == [20.0, 10.0]
         assert all("Authorization" not in request.headers for request in captured["requests"])
 
     def test_second_read_timeout_fails_with_read_timeout_diagnostic(self) -> None:
