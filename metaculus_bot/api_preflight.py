@@ -120,7 +120,7 @@ _AUTH_GATED_STATUSES = frozenset({401, 403})
 _TRANSIENT_STATUSES = frozenset({408, 429, 502, 503, 504})
 
 # Bound the extra startup delay after the normal preflight request times out.
-_READ_TIMEOUT_RETRY_CAP_SECONDS = 2.0
+_READ_TIMEOUT_RETRY_CAP_SECONDS = 10.0
 
 # Cap on the body echoed into an ApiIdentityError, shared with the Mantic preflight so both gates document one cap.
 BODY_PREVIEW_CHARS = 200
@@ -158,7 +158,7 @@ def verify_api_identity(base_url: str, *, timeout: float = 20.0) -> None:
 
     Sends an unauthenticated GET (no token, no headers) to ``{base_url}/posts/?limit=1``
     through an isolated ``trust_env=False`` session (so no netrc/env credential is
-    attached). Retries once with a two-second timeout cap only if the first request
+    attached). Retries once with a ten-second timeout cap only if the first request
     raises ``ReadTimeout``. Passes silently on a real API's fingerprint — an auth-gated 401/403
     (Metaculus without a token) or a 200 JSON object carrying ``results`` (Metaculus with
     a token; Mantic, whose posts list is public); raises ``ApiIdentityError`` with a
