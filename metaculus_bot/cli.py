@@ -31,6 +31,7 @@ from metaculus_bot.constants import (
     credit_alerts_active,
     donated_openrouter_key_enabled,
     env_flag_enabled,
+    market_pulse_season_over,
 )
 from metaculus_bot.credit_telemetry import (
     CreditTelemetry,
@@ -448,7 +449,16 @@ def _check_tournament_dates(run_mode: RunMode) -> bool:
             logger, tournament_id=MANTIC_TOURNAMENT_ID, end_date_str=MANTIC_TOURNAMENT_END_DATE
         )
     if run_mode == "market_pulse":
-        # Advisory, like the bot tournament: warn past the end date, raise at the shared hard stop.
+        # Idle-green between quarters (2 Jan 2027, council F4): once the configured quarter is over and no
+        # newer one is configured, the run finds no open questions and exits 0 instead of reddening at the
+        # hard stop. Quarters roll over by date in constants.select_market_pulse_season.
+        if market_pulse_season_over():
+            logger.info(
+                "MARKET_PULSE_IDLE: %s ended on %s and no newer quarter is configured; nothing to forecast",
+                MARKET_PULSE_TOURNAMENT_SLUG,
+                MARKET_PULSE_END_DATE,
+            )
+            return False
         check_tournament_dates(logger, tournament_id=MARKET_PULSE_TOURNAMENT_SLUG, end_date_str=MARKET_PULSE_END_DATE)
         return False
     return False
