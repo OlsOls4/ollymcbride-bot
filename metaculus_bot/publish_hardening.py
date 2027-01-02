@@ -218,6 +218,16 @@ _PUBLISH_ATTEMPT_FAILURES: int = 0
 # block; the lock is held for one addition and never around I/O.
 _COUNTER_LOCK = threading.Lock()
 
+# Comment guarantee (council F3, 24 Nov 2026 q46895): a prediction POST whose every attempt
+# timed out (or died on a transport error with no HTTP status) may still have been stored
+# server-side, and ft's publish body then raises before it ever posts the comment, leaving a
+# forecast with no comment, which breaks the tournament's "every forecast carries its reasoning"
+# rule. The prediction wrapper records that ambiguous outcome here, on the worker thread that
+# runs the whole publish (Layer 3 drives ft's publish body on one thread), and the Layer 3
+# wrapper then posts the report's own comment before re-raising. A comment without a forecast
+# is harmless; a forecast without a comment is not.
+_PUBLISH_THREAD_STATE = threading.local()
+
 # 4xx statuses worth a second attempt. Every other 4xx is a permanent verdict on
 # THIS request — a 405 "already closed to forecasting", a 401 on a bad token, a 400
 # malformed payload — so retrying can only burn wall clock inside the per-question
@@ -263,6 +273,54 @@ def _is_retryable(exc: BaseException) -> bool:
     if status is None or not 400 <= status < 500:
         return True
     return status in _RETRYABLE_4XX
+
+
+def _is_ambiguous_transport_failure(exc: BaseException) -> bool:
+    """True when the POST may have landed server-side: a timeout or a transport error with no HTTP status."""
+    if isinstance(exc, concurrent.futures.TimeoutError | requests.Timeout):
+        return True
+    return isinstance(exc, requests.RequestException) and http_status_from_exception(exc) is None
+
+
+def _post_comment_after_ambiguous_prediction(args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+    """Post the report's comment after a prediction POST that may have landed. Never raises.
+
+    ``args[0]`` is the report; ft's publish takes an optional ``metaculus_client`` (positional
+    or keyword), and builds a fresh ``MetaculusClient()`` when none is given, so we do the same.
+    The comment goes through the hardened ``post_question_comment`` (timeout + retry).
+    """
+    report = args[0] if args else None
+    question = getattr(report, "question", None)
+    post_id = getattr(question, "id_of_post", None)
+    explanation = getattr(report, "explanation", None)
+    if post_id is None or not explanation:
+        logger.warning(
+            "COMMENT_GUARANTEE: cannot post comment (post_id=%s, has_explanation=%s)", post_id, bool(explanation)
+        )
+        return
+    client = kwargs.get("metaculus_client") or (args[1] if len(args) > 1 else None) or MetaculusClient()
+    try:
+        client.post_question_comment(post_id, explanation)
+        logger.warning(
+            "COMMENT_GUARANTEE: posted comment on post %s after an ambiguous prediction POST failure", post_id
+        )
+    except Exception as exc:  # noqa: BLE001 - best effort; the original publish error is re-raised by the caller
+        logger.warning("COMMENT_GUARANTEE: comment on post %s also failed (%s: %s)", post_id, type(exc).__name__, exc)
+
+
+def _run_publish_with_comment_guarantee(
+    original: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
+    """Drive ft's publish coroutine on this worker thread; on an ambiguous prediction failure, still post the comment."""
+    _PUBLISH_THREAD_STATE.prediction_outcome_ambiguous = False
+    try:
+        return asyncio.run(original(*args, **kwargs))
+    except BaseException:
+        if getattr(_PUBLISH_THREAD_STATE, "prediction_outcome_ambiguous", False):
+            _post_comment_after_ambiguous_prediction(args, kwargs)
+        raise
+    finally:
+        _PUBLISH_THREAD_STATE.prediction_outcome_ambiguous = False
 
 
 def _get_executor() -> concurrent.futures.ThreadPoolExecutor:
@@ -394,6 +452,8 @@ def _wrap_with_timeout_retry(method_name: str, original: Callable[..., Any]) -> 
         # and the question's POST never landed. Counted here (and only here) so the
         # end-of-run counters see it; the raise is unchanged.
         _bump_publish_attempt_failure()
+        if publish_kind == "forecasts" and _is_ambiguous_transport_failure(last_exc):
+            _PUBLISH_THREAD_STATE.prediction_outcome_ambiguous = True
         RUN_STATUS.record_publish_failure(
             publish_kind,
             error_type=safe_error_type_from_exception(last_exc),
@@ -435,7 +495,7 @@ def _wrap_publish_off_the_loop(original: Callable[..., Any]) -> Callable[..., An
         report = args[0] if args else None
         if skip_publish_if_closed(getattr(report, "question", None)):
             return None
-        return await asyncio.to_thread(lambda: asyncio.run(original(*args, **kwargs)))
+        return await asyncio.to_thread(_run_publish_with_comment_guarantee, original, args, kwargs)
 
     return wrapper
 
