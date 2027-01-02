@@ -47,6 +47,7 @@ from metaculus_bot.constants import (
     FREE_MODE_FORECASTER_SOFT_DEADLINE_S,
     MIN_FORECASTERS_TO_PUBLISH,
     PER_QUESTION_WALL_CLOCK_DEADLINE,
+    PLATFORM_METACULUS,
     TIME_BUDGET_MIN_VIABLE_S,
     TS_ANCHOR_CHART_ENABLED_ENV,
     env_flag_enabled,
@@ -74,6 +75,7 @@ from metaculus_bot.forecaster_runners import (
 )
 from metaculus_bot.llm_setup import prepare_llm_config
 from metaculus_bot.member_forecast import NUMERIC_COMBINE_METHOD_UNRECORDED, format_numeric_aggregate_marker
+from metaculus_bot.numeric import uniform_tail_mix
 from metaculus_bot.numeric.config import grid_step_constraints
 from metaculus_bot.numeric.date_axis import numeric_qtype, numeric_view
 from metaculus_bot.numeric.out_of_range_floor import floor_published_tails
@@ -146,6 +148,12 @@ def _drop_questions_with_unreadable_forecast_history(questions: Sequence[Metacul
             len(questions) - len(readable),
         )
     return readable
+
+
+def _record_run_coverage(**counts: int) -> None:
+    """Put this run's coverage counts in the status JSON and a COVERAGE log line (existence counts only)."""
+    RUN_STATUS.record_coverage(**counts)
+    logger.info("COVERAGE: %s", " ".join(f"{key}={value}" for key, value in counts.items()))
 
 
 class TemplateForecaster(CompactLoggingForecastBot):
@@ -345,6 +353,23 @@ class TemplateForecaster(CompactLoggingForecastBot):
             self._pipeline.stacking_spread_thresholds,
         )
 
+    def _apply_previously_forecasted_skip(
+        self, questions: Sequence[MetaculusQuestion]
+    ) -> tuple[list[MetaculusQuestion], int, list[MetaculusQuestion]]:
+        """The skip guard: (questions to run, count already forecast, comment catch-up questions re-admitted)."""
+        if not self.skip_previously_forecasted_questions:
+            return list(questions), 0, []
+        questions = _drop_questions_with_unreadable_forecast_history(questions)
+        unforecasted_questions = [q for q in questions if not q.already_forecasted]
+        already = len(questions) - len(unforecasted_questions)
+        if already:
+            logger.info(f"Skipping {already} previously forecasted questions")
+        # A forecast with no comment breaks the tournament rule; re-run those so they publish with one.
+        comment_catchup: list[MetaculusQuestion] = []
+        if self.publish_reports_to_metaculus:
+            comment_catchup = select_uncommented_for_catchup([q for q in questions if q.already_forecasted])
+        return [*unforecasted_questions, *comment_catchup], already, comment_catchup
+
     async def forecast_questions(  # pyright: ignore[reportIncompatibleMethodOverride]  # matches base's broadest @overload; base declares Literal overloads we deliberately don't replicate
         self,
         questions: Sequence[MetaculusQuestion],
@@ -372,17 +397,8 @@ class TemplateForecaster(CompactLoggingForecastBot):
             questions = supported_questions
 
         # Apply skip filter first (mirrors base class behavior) so we cap unforecasted items
-        comment_catchup: list[MetaculusQuestion] = []
-        if self.skip_previously_forecasted_questions:
-            questions = _drop_questions_with_unreadable_forecast_history(questions)
-            unforecasted_questions = [q for q in questions if not q.already_forecasted]
-            if len(questions) != len(unforecasted_questions):
-                logger.info(f"Skipping {len(questions) - len(unforecasted_questions)} previously forecasted questions")
-            # A forecast with no comment breaks the tournament rule; re-run those so they publish with one.
-            if self.publish_reports_to_metaculus:
-                comment_catchup = select_uncommented_for_catchup([q for q in questions if q.already_forecasted])
-                unforecasted_questions.extend(comment_catchup)
-            questions = unforecasted_questions
+        coverage_open = len(questions)
+        questions, coverage_already, comment_catchup = self._apply_previously_forecasted_skip(questions)
 
         # Stable, so questions sharing a close time keep fetch order; a missing close_time sorts LAST (no urgency).
         questions = sorted(
@@ -393,6 +409,7 @@ class TemplateForecaster(CompactLoggingForecastBot):
             ),
         )
 
+        coverage_cap_forfeit = 0
         # A registered WARNING marker names the forfeited posts; an unharvestable forfeit is gone at the 90-day log expiry.
         if self.max_questions_per_run is not None and len(questions) > self.max_questions_per_run:
             dropped = list(questions)[self.max_questions_per_run :]
@@ -404,6 +421,7 @@ class TemplateForecaster(CompactLoggingForecastBot):
                 len(dropped),
                 ",".join(str(q.id_of_post) for q in dropped),
             )
+            coverage_cap_forfeit = len(questions) - self.max_questions_per_run
             questions = list(questions)[: self.max_questions_per_run]
 
         if questions:
@@ -412,22 +430,26 @@ class TemplateForecaster(CompactLoggingForecastBot):
 
         reset_pchip_stats()
         RUN_STATUS.reset(stage="runtime")
+        _record_run_coverage(
+            open_questions=coverage_open,
+            already_forecast=coverage_already,
+            to_forecast=len(questions),
+            comment_catchup=len(comment_catchup),
+            cap_forfeit=coverage_cap_forfeit,
+        )
         self._research.reset_run_degradation_counters()
         # The publish wrapper and the close gate have no handle back to the bot, so their counters are module-scoped.
         reset_publish_attempt_failures()
         reset_publish_skipped_closed()
 
-        if comment_catchup:
-            # The framework re-applies the already_forecasted skip, which would drop the comment
-            # catch-up questions re-admitted above; our own filter already ran, so switch its copy off.
-            skip_flag = self.skip_previously_forecasted_questions
-            self.skip_previously_forecasted_questions = False
-            try:
-                results = await super().forecast_questions(questions, return_exceptions)
-            finally:
-                self.skip_previously_forecasted_questions = skip_flag
-        else:
+        # The framework re-applies the already_forecasted skip, which would drop the comment catch-up
+        # questions re-admitted above; our own filter already ran, so its copy is switched off.
+        skip_flag = self.skip_previously_forecasted_questions
+        self.skip_previously_forecasted_questions = False
+        try:
             results = await super().forecast_questions(questions, return_exceptions)
+        finally:
+            self.skip_previously_forecasted_questions = skip_flag
 
         log_pchip_summary()
 
@@ -967,6 +989,7 @@ class TemplateForecaster(CompactLoggingForecastBot):
         # The one seam every aggregation path returns through, so the tail floor and marker see the published CDF.
         if isinstance(aggregated, NumericDistribution):
             aggregated = self._apply_timestral_prior(aggregated, question)
+            aggregated = self._apply_uniform_tail_mix(aggregated, question)
             floored = floor_published_tails(aggregated, question)
             method = NUMERIC_COMBINE_METHOD_UNRECORDED
             if question.id_of_question is not None:
@@ -984,6 +1007,42 @@ class TemplateForecaster(CompactLoggingForecastBot):
             )
             return floored.distribution
         return self._apply_market_anchor(aggregated, question)
+
+    def _apply_uniform_tail_mix(
+        self, aggregated: NumericDistribution, question: MetaculusQuestion
+    ) -> NumericDistribution:
+        """Mix a small uniform share into the published numeric CDF (see numeric/uniform_tail_mix.py).
+
+        Metaculus numeric and discrete questions only; any failure publishes the aggregate unchanged.
+        """
+        weight = uniform_tail_mix.uniform_mix_weight()
+        qid = getattr(question, "id_of_question", None)
+        if weight <= 0 or isinstance(question, DateQuestion) or not isinstance(question, NumericQuestion):
+            return aggregated
+        if question_platform(question) != PLATFORM_METACULUS:
+            return aggregated
+        try:
+            heights = aggregated.get_cdf()
+            x = np.fromiter((float(p.value) for p in heights), dtype=float, count=len(heights))
+            ens = np.fromiter((float(p.percentile) for p in heights), dtype=float, count=len(heights))
+            mix = uniform_tail_mix.mix_with_uniform(
+                ens,
+                open_lower=bool(aggregated.open_lower_bound),
+                open_upper=bool(aggregated.open_upper_bound),
+                weight=weight,
+            )
+            declared = [Percentile(percentile=float(c), value=float(v)) for c, v in zip(mix, x, strict=True)]
+            mixed = create_pchip_numeric_distribution(
+                pchip_cdf=[float(c) for c in mix],
+                percentile_list=declared,
+                question=numeric_view(question),
+                zero_point=aggregated.zero_point,
+            )
+        except Exception as exc:  # noqa: BLE001 - fail open to the ensemble
+            logger.warning("UNIFORM_TAIL_MIX: question=%s failed (%s: %s); unchanged", qid, type(exc).__name__, exc)
+            return aggregated
+        logger.info("UNIFORM_TAIL_MIX: question=%s weight=%.3f", qid, weight)
+        return mixed
 
     def _apply_timestral_prior(
         self, aggregated: NumericDistribution, question: MetaculusQuestion
