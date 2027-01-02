@@ -1459,9 +1459,9 @@ it and the arithmetic was previously a bare 3600 living only in prose.
 
 A per-question wall-clock cutoff, sized just inside `METACULUS_CLOSE_WINDOW_SECONDS`. At the deadline, in-flight
 forecasters are cancelled, we base-combine whatever completed (at least `MIN_FORECASTERS_TO_PUBLISH`) and submit.
-The remainder is exactly `WALL_CLOCK_STACKING_MIN_BUDGET`, which is not a coincidence: it reserves time for the
-stacker skip plus publish, see `PUBLISH_POST_TIMEOUT` and `PUBLISH_POST_RETRIES`. `tests/test_llm_retry.py` pins
-both relationships.
+The remainder (200 s since 2 Jan 2027, was 90 s) is exactly `WALL_CLOCK_STACKING_MIN_BUDGET`, which is not a
+coincidence: it reserves time for the stacker skip plus publish, see `PUBLISH_POST_TIMEOUT` and
+`PUBLISH_POST_RETRIES`. `tests/test_llm_retry.py` pins both relationships.
 
 ### WALL_CLOCK_STACKING_MIN_BUDGET
 
@@ -1479,8 +1479,8 @@ close-derived budget that bounds it.
 
 Time held back from the budget so the prediction POST can still land. forecasting-tools'
 `_post_question_prediction` opens with one `_sleep_between_requests` of 3.5 to 4.5 s before the POST, and
-`publish_hardening` bounds that POST at `PUBLISH_POST_TIMEOUT * (PUBLISH_POST_RETRIES + 1)`, which is 40 s. Sixty
-leaves about 15 s of slack.
+`publish_hardening` bounds that POST at `PUBLISH_POST_TIMEOUT * (PUBLISH_POST_RETRIES + 1)`, which is 90 s since
+2 Jan 2027 (45 s x 2; was 40 s). One hundred leaves about 5 s of slack.
 
 It is deliberately smaller than `WALL_CLOCK_STACKING_MIN_BUDGET`, which reserves for both POSTs: only the
 prediction has to beat the close, and a comment posted a few seconds late is still accepted.
@@ -1513,6 +1513,10 @@ Below about 5 minutes even that path essentially never lands: the fan-out produc
 min-forecasters guard drops the question after spending. So the intake skip converts guaranteed-wasted spend into
 an immediate forfeit with a log line naming the close time.
 
+Lowered 300 -> 150 s on 2 Jan 2027 (council F5): in free mode spend is zero, so a forfeit saves nothing, and every
+red "no viable time budget" run in Nov-Dec 2026 was a question first seen in its last 5 minutes. A thin forecast
+has a chance to land; a skip scores nothing.
+
 ### RESEARCH_PHASE_BUDGET_SHARE
 
 The fraction of the total budget granted to the research phase as one fixed window anchored at the budget's start
@@ -1536,6 +1540,13 @@ indefinitely. `publish_hardening.py` wraps each POST on a `concurrent.futures.Th
 `Future.result(timeout=...)` cap and also monkey-patches `requests.post` on the forecasting-tools module to inject
 a request-side socket timeout, so the underlying socket actually closes when the server stalls. It retries once on
 a timeout or connection error.
+
+Raised 20 -> 45 s on 2 Jan 2027 (council finding F3): on 24 Nov 2026 Metaculus was slow, both 20 s prediction
+attempts timed out client-side, the prediction was stored server-side anyway and the comment was never posted.
+Alongside the raise, `publish_hardening` now posts the comment even when the prediction POST ends in a timeout or a
+status-less transport error (`COMMENT_GUARANTEE` log lines), and `comment_catchup.py` re-forecasts open questions
+that carry a bot forecast but no bot comment. `PUBLISH_RESERVE_SECONDS` (100), `WALL_CLOCK_STACKING_MIN_BUDGET`
+(200) and `PER_QUESTION_WALL_CLOCK_DEADLINE` (3400) moved with it.
 
 ### FETCH_GET_TIMEOUT, FETCH_GET_RETRIES, FETCH_GET_BACKOFF_BASE, FETCH_GET_BACKOFF_JITTER
 
